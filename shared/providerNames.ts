@@ -12,7 +12,7 @@ export const PROVIDER_NAMES: Record<string, string> = {
   farcaster: "Farcaster",
   gmb: "Google Business Profile",
   hashnode: "Hashnode",
-  instagram: "Instagram (Facebook login)",
+  instagram: "Instagram (Facebook / Unified login)",
   instagram_standalone: "Instagram",
   kick: "Kick",
   lemmy: "Lemmy",
