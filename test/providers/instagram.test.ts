@@ -269,3 +269,59 @@ describe("instagram metrics", () => {
     expect(u.searchParams.get("access_token")).toBe("PT");
   });
 });
+
+describe("Instagram Unified Login", () => {
+  const HOST = "https://graph.facebook.com/v27.0";
+  const APP_UNIFIED = { ...APP, unifiedConfigId: "123456789" };
+  const payload = { code: "C", codeVerifier: "v", params: new URLSearchParams() };
+  it("uses the Unified Login configuration and preserves CSRF state and redirect", async () => {
+    const u = new URL(await instagram.authorize!(testContext(mf([]).fetch, APP_UNIFIED, "instagram"), { state: "state", codeVerifier: "v", codeChallenge: "c" }));
+    expect(u.origin + u.pathname).toBe("https://www.facebook.com/dialog/oauth");
+    expect(Object.fromEntries(u.searchParams)).toEqual({ client_id: "APPID", config_id: "123456789", redirect_uri: "https://pf.example.com/oauth/instagram/callback", state: "state", response_type: "code", prompt: "login" });
+    expect(u.searchParams.has("scope")).toBe(false);
+  });
+  it("rejects conflicting configuration IDs before making a request", async () => {
+    const m = mf([]);
+    expect(() => instagram.authorize!(testContext(m.fetch, { ...APP_UNIFIED, configId: "1" }), { state: "S", codeVerifier: "v", codeChallenge: "c" })).toThrow(/only one/);
+    expect(m.requests).toHaveLength(0);
+  });
+  it("uses the system user token directly to discover Instagram accounts without a Facebook Page", async () => {
+    const m = mf([
+      [`GET ${HOST}/oauth/access_token`, { access_token: "SUAT" }],
+      [`GET ${HOST}/me?`, { id: "SU", client_business_id: "PORTFOLIO" }],
+      [`GET ${HOST}/me/assigned_instagram_accounts`, { data: [{ id: "IG1", username: "brand" }, { id: "IG1", username: "brand" }, { id: "IG2", username: "other" }] }],
+    ]);
+    const result = await instagram.callback!(testContext(m.fetch, APP_UNIFIED, "instagram"), payload);
+    expect(result).toHaveLength(2);
+    expect(result[0]).toMatchObject({ externalId: "IG1", username: "brand", credentials: { accessToken: "SUAT" }, expiresAt: null, meta: { instagramLogin: "unified", clientBusinessId: "PORTFOLIO", configId: "123456789", metaUserId: "SU" } });
+    expect(m.requests).toHaveLength(3);
+    expect(new URL(m.requests[0].url).searchParams.get("code")).toBe("C");
+    expect(new URL(m.requests[2].url).searchParams.get("access_token")).toBe("SUAT");
+    expect(m.requests.every(r => !r.url.includes("fb_exchange_token") && !r.url.includes("/me/accounts"))).toBe(true);
+  });
+  it("fails closed if the user shares no Instagram account", async () => {
+    const m = mf([
+      [`GET ${HOST}/oauth/access_token`, { access_token: "SUAT" }],
+      [`GET ${HOST}/me?`, { client_business_id: "PORTFOLIO" }],
+      [`GET ${HOST}/me/assigned_instagram_accounts`, { data: [] }],
+    ]);
+    await expect(instagram.callback!(testContext(m.fetch, APP_UNIFIED, "instagram"), payload)).rejects.toMatchObject({ kind: "invalid" });
+    expect(m.requests).toHaveLength(3);
+  });
+  it("uses the connected Instagram ID and v27 host to publish and reconcile without a Page token", async () => {
+    const m = mf([
+      [`POST ${HOST}/IG1/media_publish`, { id: "M1" }],
+      [`POST ${HOST}/IG1/media`, { id: "C1" }],
+      [`GET ${HOST}/C1`, { status_code: "FINISHED" }],
+      [`GET ${HOST}/M1`, { permalink: "https://www.instagram.com/p/M1/" }],
+    ]);
+    const account = testAccount({ provider: "instagram", externalId: "IG1", username: "brand", credentials: { accessToken: "SUAT" }, meta: { instagramLogin: "unified" } });
+    const ctx = testContext(m.fetch);
+    const first = await instagram.publish(ctx, account, post());
+    expect(first).toMatchObject({ status: "pending", state: { host: HOST, containers: ["C1"] } });
+    const res = await instagram.checkStatus!(ctx, account, (first as any).state);
+    expect(res).toMatchObject({ status: "published", externalId: "M1", url: "https://www.instagram.com/p/M1/" });
+    expect(m.requests.filter(r => r.url.includes("media_publish"))).toHaveLength(1);
+    expect(m.requests.every(r => new URL(r.url).searchParams.get("access_token") === "SUAT")).toBe(true);
+  });
+});
